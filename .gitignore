@@ -1,0 +1,103 @@
+# Public repository policy: production source, build metadata and CI only.
+# Deny by default at the repository root, then allow the source allowlist.
+/*
+!/.gitignore
+!/.gitattributes
+!/Cargo.toml
+!/Cargo.lock
+!/crates/
+!/assets/
+!/assets/icons/
+!/.github/
+
+# Only the embedded runtime SVG icons are product source. UI mockup images,
+# design notes, screenshots and documentation are not published.
+/assets/*
+!/assets/icons/
+
+# Tests live only in the private development archive, never in this workspace.
+**/tests/
+**/tests.*
+**/*_test.rs
+**/*_tests.rs
+**/*.test.*
+**/*.spec.*
+
+# Documentation, design notes, prompts, local scripts and personal workspace data.
+*.md
+*.rst
+*.adoc
+docs/
+tasks/
+scripts/
+.vscode/
+.idea/
+.vs/
+.worktrees/
+.toolchain/
+.cargo/
+.nuget/
+.target-*/
+target/
+tmp/
+temp/
+artifacts/
+dist/
+release/
+
+# Build dependencies, package caches and generated/downloaded material.
+vendor/
+node_modules/
+third_party/
+deps/
+*.crate
+*.nupkg
+*.whl
+*.npmrc
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Build outputs, coverage, logs, dumps and local databases.
+*.exe
+*.dll
+*.lib
+*.rlib
+*.rmeta
+*.pdb
+*.ilk
+*.obj
+*.o
+*.a
+*.so
+*.dylib
+*.wasm
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.profraw
+*.profdata
+coverage/
+lcov.info
+
+# Personal environment, credentials and machine-specific paths.
+.env
+.env.*
+*.local
+*.local.*
+*.personal.*
+*.secret
+*.secrets
+.DS_Store
+Thumbs.db
+desktop.ini
+*.rs.bk

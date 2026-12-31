@@ -1,0 +1,24 @@
+[package]
+name = "vibecheck-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+default-run = "vibecheck"
+
+[[bin]]
+name = "vibecheck"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-channel.workspace = true
+chrono.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+rfd.workspace = true
+unicode-segmentation.workspace = true
+vibecheck-core.workspace = true
+vibecheck-diagnostics.workspace = true
+vibecheck-infrastructure.workspace = true

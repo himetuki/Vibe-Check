@@ -1,0 +1,166 @@
+name: Build and publish Windows x64 release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and publish (for example v1.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-x64:
+    name: Windows x64 static release
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Validate version tag
+        shell: pwsh
+        env:
+          REQUESTED_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:REQUESTED_TAG.Trim()
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+)$') {
+            throw "Release tag must look like v1.2.0, got: $tag"
+          }
+          $version = $Matches[1]
+          $inPackage = $false
+          $manifestVersion = $null
+          foreach ($line in Get-Content -LiteralPath 'Cargo.toml' -Encoding utf8) {
+            if ($line -match '^\[(.+)\]\s*$') {
+              $inPackage = $Matches[1] -eq 'workspace.package'
+            } elseif ($inPackage -and $line -match '^version\s*=\s*"([^"]+)"') {
+              $manifestVersion = $Matches[1]
+              break
+            }
+          }
+          if (-not $manifestVersion -or $manifestVersion -ne $version) {
+            throw "Tag version $version does not match [workspace.package].version '$manifestVersion'"
+          }
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+          Write-Output "Validated $tag against Cargo.toml version $manifestVersion"
+
+      - name: Build release binaries
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+          CARGO_TERM_COLOR: always
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --locked --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage, verify and package executables
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:RELEASE_VERSION
+          $releaseDir = Join-Path $env:RUNNER_TEMP "vibecheck-$version-release"
+          New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
+          Copy-Item -LiteralPath 'target/release/vibecheck.exe' -Destination (Join-Path $releaseDir 'VibeCheck.exe')
+          Copy-Item -LiteralPath 'target/release/vibecheck-cli.exe' -Destination $releaseDir
+          Copy-Item -LiteralPath 'target/release/vibecheck-mcp.exe' -Destination $releaseDir
+
+          $guiOut = Join-Path $env:RUNNER_TEMP 'gui-version.out'
+          $guiErr = Join-Path $env:RUNNER_TEMP 'gui-version.err'
+          $gui = Start-Process -FilePath (Join-Path $releaseDir 'VibeCheck.exe') -ArgumentList '--version' -PassThru -Wait -RedirectStandardOutput $guiOut -RedirectStandardError $guiErr
+          $guiText = (Get-Content -LiteralPath $guiOut -Raw).Trim()
+          if ($gui.ExitCode -ne 0 -or $guiText -ne "VibeCheck $version") {
+            throw "GUI version check failed: exit=$($gui.ExitCode), stdout='$guiText'"
+          }
+          $cliText = (& (Join-Path $releaseDir 'vibecheck-cli.exe') --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $cliText -ne "vibecheck-cli $version") {
+            throw "CLI version check failed: exit=$LASTEXITCODE, stdout='$cliText'"
+          }
+          $mcpText = (& (Join-Path $releaseDir 'vibecheck-mcp.exe') --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $mcpText -ne "vibecheck-mcp $version") {
+            throw "MCP version check failed: exit=$LASTEXITCODE, stdout='$mcpText'"
+          }
+
+          $zipName = "VibeCheck-$version-win-x64.zip"
+          $zipPath = Join-Path $releaseDir $zipName
+          $zipTemp = Join-Path $env:RUNNER_TEMP "vibecheck-$version-bundle.zip"
+          if (Test-Path -LiteralPath $zipTemp) { Remove-Item -LiteralPath $zipTemp -Force }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($releaseDir, $zipTemp, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+          Move-Item -LiteralPath $zipTemp -Destination $zipPath
+          $after = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $entries = @($after.Entries | ForEach-Object { $_.FullName } | Sort-Object)
+            $expectedEntries = @('VibeCheck.exe', 'vibecheck-cli.exe', 'vibecheck-mcp.exe')
+            if (Compare-Object -ReferenceObject $expectedEntries -DifferenceObject $entries) {
+              throw "Unexpected ZIP entries: $($entries -join ', ')"
+            }
+          } finally {
+            $after.Dispose()
+          }
+
+          $names = @('VibeCheck.exe', 'vibecheck-cli.exe', 'vibecheck-mcp.exe', $zipName)
+          $hashLines = foreach ($name in $names) {
+            $digest = (Get-FileHash -LiteralPath (Join-Path $releaseDir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$digest  $name"
+          }
+          $checksumPath = Join-Path $releaseDir "SHA256SUMS-$version.txt"
+          [System.IO.File]::WriteAllText($checksumPath, (($hashLines -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
+          Get-ChildItem -LiteralPath $releaseDir -File | Select-Object Name, Length
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VibeCheck-${{ env.RELEASE_VERSION }}-win-x64
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            ${{ runner.temp }}/vibecheck-${{ env.RELEASE_VERSION }}-release/VibeCheck.exe
+            ${{ runner.temp }}/vibecheck-${{ env.RELEASE_VERSION }}-release/vibecheck-cli.exe
+            ${{ runner.temp }}/vibecheck-${{ env.RELEASE_VERSION }}-release/vibecheck-mcp.exe
+            ${{ runner.temp }}/vibecheck-${{ env.RELEASE_VERSION }}-release/VibeCheck-${{ env.RELEASE_VERSION }}-win-x64.zip
+            ${{ runner.temp }}/vibecheck-${{ env.RELEASE_VERSION }}-release/SHA256SUMS-${{ env.RELEASE_VERSION }}.txt
+
+      - name: Publish GitHub Release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $tag = $env:RELEASE_TAG
+          $version = $env:RELEASE_VERSION
+          $releaseDir = Join-Path $env:RUNNER_TEMP "vibecheck-$version-release"
+          $assets = @(
+            (Join-Path $releaseDir 'VibeCheck.exe'),
+            (Join-Path $releaseDir 'vibecheck-cli.exe'),
+            (Join-Path $releaseDir 'vibecheck-mcp.exe'),
+            (Join-Path $releaseDir "VibeCheck-$version-win-x64.zip"),
+            (Join-Path $releaseDir "SHA256SUMS-$version.txt")
+          )
+          & gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            & gh release upload $tag @assets --repo $env:GITHUB_REPOSITORY --clobber
+          } else {
+            & gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --verify-tag --title "VibeCheck $version" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

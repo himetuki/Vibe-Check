@@ -1,0 +1,15 @@
+[package]
+name = "vibecheck-diagnostics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+vibecheck-core.workspace = true
+windows-sys.workspace = true
